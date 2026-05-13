@@ -118,7 +118,10 @@ done
 echo "URL_DETECT: ${URL_FOUND:-none}"
 ```
 
-If `URL` was passed explicitly, use it. Else if `URL_FOUND` is non-empty, use it. Else fire `AskUserQuestion`: "No local dev server detected. Paste the URL you want me to review."
+If `URL` was passed explicitly, use it. Else if `URL_FOUND` is non-empty, use it. Else:
+
+- If `--yes` is set (non-interactive mode), print `ERROR: no <url> arg and no local dev server detected on common ports (3000, 5173, 8080, 4321). Re-run with an explicit URL: /design-panel <url>` and exit 2. Do NOT fire AskUserQuestion in `--yes` mode — that would deadlock orchestrators and pipelines.
+- Otherwise, fire `AskUserQuestion`: "No local dev server detected. Paste the URL you want me to review."
 
 ### 0.3 Print duration estimate
 

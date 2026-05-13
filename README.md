@@ -83,9 +83,14 @@ If you use gstack, the natural follow-up to `/design-panel` is hand-feeding the 
 
 ## Requirements
 
-- Claude Code (any recent version)
-- A web app you can reach via HTTP (local dev server or deployed URL)
-- A `$B` browse binary on PATH (gstack's headless browser CLI) OR `mcp__browse__*` MCP tools if you use a different browser surface — the skill detects which is available
+- **Claude Code** (any recent version). Each persona review is a Claude subagent dispatch.
+- **A web app you can reach via HTTP** — local dev server or deployed URL.
+- **A browser surface for headless screenshots**, one of:
+  - The `$B` browse binary from [gstack](https://github.com/garrytan/gstack) on `PATH`. Recommended if you already use gstack.
+  - OR `mcp__browse__*` MCP tools if you use a different browser surface. The skill detects which is available.
+- **An Anthropic API key with billing enabled.** A standard run dispatches 8 subagents (4 reviewers + 4 voters); `--deep` dispatches 16. These are billed Claude API calls — cost varies with your account tier but is typically a few cents per run.
+
+`gstack` is recommended but **not required**. The skill's telemetry, learnings-search, and `/setup-browser-cookies` integrations are best-effort — if `gstack-config` and friends aren't on `PATH`, the skill silently falls through to non-gstack paths and still runs. The `$B` browse binary (or an MCP browse equivalent) is the only hard dependency for evidence capture.
 
 ## Cost shape
 
@@ -103,4 +108,4 @@ Voting prompts are smaller than review prompts (no screenshots, just the finding
 
 ## License
 
-MIT (or update with your preferred license).
+[MIT](./LICENSE)
