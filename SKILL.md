@@ -3,7 +3,8 @@ name: design-panel
 description: |
   Multi-persona design review. Dispatches 4 UX/UI designer personas in parallel against
   a live web app, then converges on the highest-impact changes via cross-persona voting.
-  Outputs a ranked report and a machine-readable fix plan. gstack-flavored but standalone.
+  Outputs a ranked report and a machine-readable fix plan. Pairs with /design-review for
+  shipping the top findings.
   Use when asked to "design panel", "multi-persona design review", "designer panel",
   "panel review", or after major design milestones.
 allowed-tools:
@@ -21,7 +22,7 @@ allowed-tools:
 
 > Runs 4 UX/UI designer personas in parallel against a live app, then ranks findings
 > via cross-persona voting. Outputs a report and a machine-readable fix plan.
-> gstack-flavored but standalone — never modifies gstack skills.
+> Pairs with /design-review for shipping the ranked fixes.
 
 ## ROLE
 
@@ -36,7 +37,7 @@ You are the **Panel Orchestrator**. You do not author findings yourself, do not 
 7. Compute ranking, write `report.md` + `fix-plan.md` (Phase 6)
 8. Print artifact paths + an optional gstack hand-off tip (Phase 7)
 
-You do NOT modify `/design-review` or any other skill. The fix-plan is a data artifact — anyone (including the user) can choose to feed it to `/design-review` manually.
+The fix-plan is a data artifact. Anyone (including the user) can feed it to `/design-review` manually if they want to ship the fixes — this skill never invokes other skills automatically.
 
 ## Base directory for this skill
 
@@ -103,25 +104,129 @@ The user invocation may include:
 
 Capture into shell variables: `URL`, `PERSONAS_OVERRIDE`, `DEEP`, `REPORT_ONLY`, `YES`.
 
-### 0.2 Detect local dev server (only if no `<url>` given)
+### 0.2 Detect project + dev server (only if no `<url>` given)
+
+Read the current working directory for stack indicators. Infer:
+
+1. The project framework (Next.js, Vite, Rails, Django, etc.)
+2. The expected dev URL for that framework's defaults
+3. The right command to start the dev server
+
+Then probe the inferred URL. If reachable → use it. If not → tell the user the exact command to start it. Do not port-scan a generic list; do not interrogate the user when the project file already tells us what to do.
 
 ```bash
-# Try common dev-server ports in priority order.
-_CANDIDATE_URLS="http://localhost:3000 http://localhost:5173 http://localhost:8080 http://localhost:4321 http://127.0.0.1:3000"
-URL_FOUND=""
-for _U in $_CANDIDATE_URLS; do
-  if curl -sf -m 2 -o /dev/null -w "%{http_code}" "$_U" 2>/dev/null | grep -qE '^(2|3)[0-9]{2}$'; then
-    URL_FOUND="$_U"
-    break
+_PROJECT_TYPE="unknown"
+_EXPECTED_URL=""
+_DEV_CMD=""
+
+if [ -f package.json ]; then
+  # Package manager from lockfile
+  if   [ -f bun.lockb ] || [ -f bun.lock ]; then _PM="bun"
+  elif [ -f pnpm-lock.yaml ];                  then _PM="pnpm"
+  elif [ -f yarn.lock ];                       then _PM="yarn"
+  else                                              _PM="npm"; fi
+
+  # Framework from deps
+  if jq -e '(.dependencies // {}).next // (.devDependencies // {}).next' package.json >/dev/null 2>&1; then
+    _PROJECT_TYPE="next";  _EXPECTED_URL="http://localhost:3000"
+  elif jq -e '(.dependencies // {}).nuxt // (.devDependencies // {}).nuxt' package.json >/dev/null 2>&1; then
+    _PROJECT_TYPE="nuxt";  _EXPECTED_URL="http://localhost:3000"
+  elif jq -e '(.dependencies // {}).astro // (.devDependencies // {}).astro' package.json >/dev/null 2>&1; then
+    _PROJECT_TYPE="astro"; _EXPECTED_URL="http://localhost:4321"
+  elif jq -e '(.dependencies // {}).vite // (.devDependencies // {}).vite' package.json >/dev/null 2>&1; then
+    _PROJECT_TYPE="vite";  _EXPECTED_URL="http://localhost:5173"
+  elif jq -e '(.dependencies // {})["@remix-run/dev"] // (.devDependencies // {})["@remix-run/dev"]' package.json >/dev/null 2>&1; then
+    _PROJECT_TYPE="remix"; _EXPECTED_URL="http://localhost:3000"
+  elif jq -e '(.dependencies // {})["@sveltejs/kit"] // (.devDependencies // {})["@sveltejs/kit"]' package.json >/dev/null 2>&1; then
+    _PROJECT_TYPE="sveltekit"; _EXPECTED_URL="http://localhost:5173"
+  else
+    _PROJECT_TYPE="node"; _EXPECTED_URL="http://localhost:3000"
   fi
-done
-echo "URL_DETECT: ${URL_FOUND:-none}"
+
+  # Dev command — prefer scripts.dev, fall back to scripts.start
+  _SCRIPT_KEY=$(jq -r 'if .scripts.dev then "dev" elif .scripts.start then "start" else empty end' package.json 2>/dev/null)
+  if [ -n "$_SCRIPT_KEY" ]; then
+    _DEV_CMD="$_PM run $_SCRIPT_KEY"
+  else
+    _DEV_CMD="$_PM run dev   # (no scripts.dev defined — add one to package.json)"
+  fi
+
+elif [ -f Gemfile ]; then
+  _PROJECT_TYPE="rails"
+  _EXPECTED_URL="http://localhost:3000"
+  _DEV_CMD="bundle exec rails server"
+
+elif [ -f manage.py ]; then
+  _PROJECT_TYPE="django"
+  _EXPECTED_URL="http://localhost:8000"
+  _DEV_CMD="python manage.py runserver"
+
+elif [ -f pyproject.toml ] || [ -f requirements.txt ]; then
+  _PROJECT_TYPE="python"
+  _EXPECTED_URL="http://localhost:8000"
+  if grep -qiE '^fastapi' pyproject.toml requirements.txt 2>/dev/null; then
+    _DEV_CMD="uvicorn main:app --reload"
+  elif grep -qiE '^flask' pyproject.toml requirements.txt 2>/dev/null; then
+    _DEV_CMD="flask run"
+  else
+    _DEV_CMD="python -m http.server 8000   # (adapt to your app's entry point)"
+  fi
+
+elif [ -f Cargo.toml ]; then
+  _PROJECT_TYPE="rust"
+  _EXPECTED_URL="http://localhost:8080"
+  _DEV_CMD="cargo run"
+
+elif [ -f go.mod ]; then
+  _PROJECT_TYPE="go"
+  _EXPECTED_URL="http://localhost:8080"
+  _DEV_CMD="go run ."
+
+elif [ -f mix.exs ]; then
+  _PROJECT_TYPE="phoenix"
+  _EXPECTED_URL="http://localhost:4000"
+  _DEV_CMD="mix phx.server"
+fi
+
+echo "PROJECT: $_PROJECT_TYPE  EXPECTED: ${_EXPECTED_URL:-none}  DEV_CMD: ${_DEV_CMD:-none}"
+
+# Probe the expected URL (2s timeout — local servers respond fast)
+URL_FOUND=""
+if [ -n "$_EXPECTED_URL" ]; then
+  if curl -sf -m 2 -o /dev/null "$_EXPECTED_URL" 2>/dev/null; then
+    URL_FOUND="$_EXPECTED_URL"
+  fi
+fi
+echo "URL_REACHABLE: ${URL_FOUND:-none}"
 ```
 
-If `URL` was passed explicitly, use it. Else if `URL_FOUND` is non-empty, use it. Else:
+### Decision tree
 
-- If `--yes` is set (non-interactive mode), print `ERROR: no <url> arg and no local dev server detected on common ports (3000, 5173, 8080, 4321). Re-run with an explicit URL: /design-panel <url>` and exit 2. Do NOT fire AskUserQuestion in `--yes` mode — that would deadlock orchestrators and pipelines.
-- Otherwise, fire `AskUserQuestion`: "No local dev server detected. Paste the URL you want me to review."
+1. **`URL` was passed explicitly** → use it. Skip the detection prints (already shown above; that's fine — they're informational, not an interaction).
+2. **`URL_FOUND` non-empty** → use it. Project detection confirmed and reachable.
+3. **`_EXPECTED_URL` known but unreachable**:
+   - Print:
+     ```
+     DETECTED: <project_type> project. Expected URL: <_EXPECTED_URL>
+     NOT_RUNNING: <_EXPECTED_URL> is not reachable.
+     Start your dev server first:
+       <_DEV_CMD>
+     Then re-run /design-panel.
+     ```
+   - With `--yes`: exit 2.
+   - Without `--yes`: AskUserQuestion with three options:
+     - A) I started it — re-probe and continue
+     - B) Use a different URL (then ask for URL)
+     - C) Cancel (exit 2)
+4. **`_PROJECT_TYPE` is `unknown`** (no recognized stack indicator in cwd):
+   - With `--yes`: print `ERROR: no <url> arg, no recognized project in cwd (looked for package.json, Gemfile, manage.py, pyproject.toml, Cargo.toml, go.mod, mix.exs). Re-run with an explicit URL.` exit 2.
+   - Without `--yes`: AskUserQuestion: "No recognized project in cwd. Paste the URL you want me to review, or start your app and re-run."
+
+### Notes
+
+- Detection is heuristic. The `_DEV_CMD` printed in not-running messages is a best-guess for the framework's defaults. If the user has a custom port or non-standard launcher, they should pass `<url>` explicitly.
+- Monorepos: the skill reads the cwd's `package.json` only. If you're in a monorepo with workspace-relative apps, `cd` into the app's directory before invoking.
+- Remote URLs (deployed staging/prod): always pass `<url>` explicitly. Detection only helps with local dev.
 
 ### 0.3 Print duration estimate
 
